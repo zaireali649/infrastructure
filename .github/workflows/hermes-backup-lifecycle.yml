@@ -1,0 +1,73 @@
+name: Hermes backup lifecycle
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/hermes-backup-lifecycle.yml'
+      - 'hermes-backup/**'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Plan or apply seven-day expiry of noncurrent Restic versions only'
+        type: choice
+        required: true
+        default: plan
+        options:
+          - plan
+          - apply
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hermes-backup-lifecycle
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Run isolated policy tests without AWS credentials
+        run: python -m unittest discover -s hermes-backup -v
+
+  lifecycle:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install pinned AWS SDK
+        run: python -m pip install boto3==1.42.89
+      - name: Configure existing AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+      - name: Apply or preview the isolated lifecycle rule
+        env:
+          OPERATION: ${{ inputs.operation }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$OPERATION" in
+            plan) python hermes-backup/lifecycle.py --receipt lifecycle-receipt.json ;;
+            apply) python hermes-backup/lifecycle.py --apply --receipt lifecycle-receipt.json ;;
+            *) echo 'Unsupported operation'; exit 1 ;;
+          esac
+      - name: Preserve verified configuration receipt
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermes-backup-lifecycle-receipt
+          path: lifecycle-receipt.json
+          if-no-files-found: error
+          retention-days: 30
